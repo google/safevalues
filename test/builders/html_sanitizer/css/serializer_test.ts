@@ -157,6 +157,16 @@ describe('serializeToken', () => {
       expected: String.raw`\2d bar`,
     },
     {
+      name: 'ident token starting with double dash (custom property)',
+      token: {tokenKind: CssTokenKind.IDENT, ident: '--bar'},
+      expected: '--bar',
+    },
+    {
+      name: 'ident token starting with double dash and escaped characters',
+      token: {tokenKind: CssTokenKind.IDENT, ident: '--bar<>'},
+      expected: String.raw`--bar\3c \3e `,
+    },
+    {
       name: 'ident token starting with a digit',
       token: {tokenKind: CssTokenKind.IDENT, ident: '123'},
       expected: String.raw`\31 23`,
