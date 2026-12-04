@@ -16,6 +16,7 @@ import {
 } from './css/sanitizer.js';
 import {
   CssSanitizer,
+  ElementFilter,
   HtmlSanitizer,
   HtmlSanitizerImpl,
 } from './html_sanitizer.js';
@@ -426,12 +427,77 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
   private openShadow = false;
+  private cssVariablePrefixes?: Set<string>;
+  private allowedInputFilter?: ElementFilter;
   allowAnimations(): this {
     this.animationsAllowed = true;
     return this;
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  /**
+   * Allows reading host CSS custom properties via `var()` whose names start
+   * with one of the given prefixes (e.g. `['--mat-']`).
+   *
+   * Each prefix must start with `--` and contain at least one character after
+   * `--` (a bare `'--'` wildcard is rejected).
+   */
+  allowCssVariablePrefixes(prefixes: readonly string[]): this {
+    if (prefixes.length === 0) {
+      return this;
+    }
+    for (const prefix of prefixes) {
+      if (prefix.indexOf('--') !== 0 || prefix.length <= 2) {
+        throw new Error(
+          `CSS variable prefix must start with "--" and have at least one character after "--": ${prefix}`,
+        );
+      }
+    }
+    this.cssVariablePrefixes ??= new Set<string>();
+    for (const prefix of prefixes) {
+      this.cssVariablePrefixes.add(prefix);
+    }
+    return this;
+  }
+  /**
+   * Allows `<input>` elements restricted to `radio` and `checkbox` types for
+   * CSS-driven toggles, dropping `autofocus`, `autocomplete`, and `list`.
+   */
+  allowRadioAndCheckboxInputs(): this {
+    const elementPolicies = new Map<string, ElementPolicy>(
+      this.sanitizerTable.elementPolicies,
+    );
+    const inputPolicy = new Map<string, AttributePolicy>();
+    for (const attr of ['autofocus', 'autocomplete', 'list']) {
+      inputPolicy.set(attr, {
+        policyAction: AttributePolicyAction.DROP,
+      });
+    }
+    elementPolicies.set('INPUT', inputPolicy);
+    const asciiRadioOrCheckbox = /^(?:radio|checkbox)$/i;
+    this.allowedInputFilter = (node, nodeName, sanitizerTable) => {
+      if (nodeName !== 'INPUT') {
+        return true;
+      }
+      // Drop `<input>` if `type` itself would be stripped (e.g. via
+      // `onlyAllowAttributes(new Set(['id']))`), because an `<input>` without
+      // `type` defaults to `type="text"`.
+      const typePolicy = sanitizerTable.getAttributePolicy('type', nodeName);
+      const typeKept =
+        typePolicy.policyAction === AttributePolicyAction.KEEP ||
+        typePolicy.policyAction === AttributePolicyAction.KEEP_AND_NORMALIZE;
+      const inputType = node.getAttribute('type') ?? '';
+      return typeKept && asciiRadioOrCheckbox.test(inputType);
+    };
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      elementPolicies,
+      this.sanitizerTable.allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
     return this;
   }
   /**
@@ -450,7 +516,8 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
    * Builds a CSS sanitizer.
    *
    * Note that this function always adds `style`, `id`, `name` and `class`
-   * attributes to the allowlist as well as the `STYLE` element.
+   * attributes to the allowlist as well as the `STYLE` and `LABEL` (with `for`)
+   * elements.
    */
   build(): CssSanitizer {
     this.extendSanitizerTableForCss();
@@ -463,6 +530,9 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
     if (!this.transitionsAllowed) {
       propertyDiscarders.push((property) => /^transition(-|$)/.test(property));
     }
+    const cssVariablePrefixes = this.cssVariablePrefixes
+      ? [...this.cssVariablePrefixes]
+      : undefined;
     const styleElementSanitizer = (cssText: string) =>
       sanitizeStyleElement(
         cssText,
@@ -471,6 +541,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         this.resourceUrlPolicy,
         this.animationsAllowed,
         propertyDiscarders,
+        cssVariablePrefixes,
       );
     const styleAttributeSanitizer = (cssText: string) =>
       sanitizeStyleAttribute(
@@ -479,6 +550,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         CSS_FUNCTION_ALLOWLIST,
         this.resourceUrlPolicy,
         propertyDiscarders,
+        cssVariablePrefixes,
       );
     return new HtmlSanitizerImpl(
       this.sanitizerTable,
@@ -488,10 +560,12 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       this.resourceUrlPolicy,
       this.navigationUrlPolicy,
       this.openShadow,
+      this.allowedInputFilter,
     );
   }
   private extendSanitizerTableForCss() {
     const allowedElements = new Set(this.sanitizerTable.allowedElements);
+    const elementPolicies = new Map(this.sanitizerTable.elementPolicies);
     const allowedGlobalAttributes = new Set(
       this.sanitizerTable.allowedGlobalAttributes,
     );
@@ -499,6 +573,12 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       this.sanitizerTable.globalAttributePolicies,
     );
     allowedElements.add('STYLE');
+    elementPolicies.set(
+      'LABEL',
+      new Map<string, AttributePolicy>([
+        ['for', {policyAction: AttributePolicyAction.KEEP}],
+      ]),
+    );
     globalAttributePolicies.set('style', {
       policyAction: AttributePolicyAction.KEEP_AND_SANITIZE_STYLE,
     });
@@ -507,7 +587,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
     allowedGlobalAttributes.add('class');
     this.sanitizerTable = new SanitizerTable(
       allowedElements,
-      this.sanitizerTable.elementPolicies,
+      elementPolicies,
       allowedGlobalAttributes,
       globalAttributePolicies,
       this.sanitizerTable.globallyAllowedAttributePrefixes,

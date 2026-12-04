@@ -326,6 +326,11 @@ class Tokenizer {
       // Needed to parse hexadecimal.
       // tslint:disable-next-line:ban
       const num = parseInt(hexDigits, 16);
+      // Per CSS Syntax Level 3 §4.3.7, zero, surrogates, and values above the
+      // maximum Unicode code point map to U+FFFD REPLACEMENT CHARACTER.
+      if (num === 0 || (num >= 0xd800 && num <= 0xdfff) || num > 0x10ffff) {
+        return '\ufffd';
+      }
       return String.fromCodePoint(num);
     } else {
       return codePoint;
