@@ -16,6 +16,8 @@ import {
 } from './css/sanitizer.js';
 import {
   CssSanitizer,
+  ElementFilter,
+  ElementPostProcessor,
   HtmlSanitizer,
   HtmlSanitizerImpl,
 } from './html_sanitizer.js';
@@ -40,6 +42,7 @@ export abstract class BaseSanitizerBuilder<
   protected calledBuild = false;
   protected resourceUrlPolicy?: UrlPolicy; // For controlling 0-click exfiltrations.
   protected navigationUrlPolicy?: UrlPolicy; // For controlling 1-click exfiltrations.
+  protected elementPostProcessor?: ElementPostProcessor;
   constructor() {
     this.sanitizerTable = DEFAULT_SANITIZER_TABLE;
   }
@@ -396,6 +399,65 @@ export abstract class BaseSanitizerBuilder<
     this.navigationUrlPolicy = navigationUrlPolicy;
     return this;
   }
+  /**
+   * Allows `<iframe>` elements with an enforced `sandbox` attribute and
+   * `src` URLs checked by `withResourceUrlPolicy()`.
+   */
+  allowSandboxedIframe(sandboxDirectives: readonly string[]): this {
+    const allowedDirectives = new Set([
+      'allow-downloads',
+      'allow-forms',
+      'allow-modals',
+      'allow-orientation-lock',
+      'allow-pointer-lock',
+      'allow-popups',
+      'allow-popups-to-escape-sandbox',
+      'allow-presentation',
+      'allow-same-origin',
+      'allow-scripts',
+    ]);
+    const normalizedDirectives = new Set<string>();
+    for (const directive of sandboxDirectives) {
+      const normalized = directive.toLowerCase();
+      if (!allowedDirectives.has(normalized)) {
+        throw new Error(`Disallowed iframe sandbox directive: ${directive}`);
+      }
+      normalizedDirectives.add(normalized);
+    }
+    if (
+      normalizedDirectives.has('allow-scripts') &&
+      normalizedDirectives.has('allow-same-origin')
+    ) {
+      throw new Error(
+        'Cannot combine allow-scripts and allow-same-origin in allowSandboxedIframe',
+      );
+    }
+    const elementPolicies = new Map<string, ElementPolicy>(
+      this.sanitizerTable.elementPolicies,
+    );
+    const iframePolicy = new Map<string, AttributePolicy>();
+    iframePolicy.set('src', {
+      policyAction: AttributePolicyAction.KEEP_AND_USE_RESOURCE_URL_POLICY,
+    });
+    // A frame name would let sanitized content receive navigations that target
+    // a named window.
+    iframePolicy.set('name', {policyAction: AttributePolicyAction.DROP});
+    elementPolicies.set('IFRAME', iframePolicy);
+    const sandbox = Array.from(normalizedDirectives).join(' ');
+    this.elementPostProcessor = (el, elementName, setAttr) => {
+      if (elementName === 'IFRAME') {
+        setAttr(el, 'sandbox', sandbox);
+      }
+    };
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      elementPolicies,
+      this.sanitizerTable.allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
+    return this;
+  }
   abstract build(): T;
 }
 /**
@@ -407,6 +469,11 @@ export class HtmlSanitizerBuilder extends BaseSanitizerBuilder<HtmlSanitizer> {
     if (this.calledBuild) {
       throw new Error('this sanitizer has already called build');
     }
+    if (this.elementPostProcessor && !this.resourceUrlPolicy) {
+      throw new Error(
+        'allowSandboxedIframe() requires withResourceUrlPolicy() to be set',
+      );
+    }
     this.calledBuild = true;
     return new HtmlSanitizerImpl(
       this.sanitizerTable,
@@ -415,6 +482,9 @@ export class HtmlSanitizerBuilder extends BaseSanitizerBuilder<HtmlSanitizer> {
       /* styleAttributeSanitizer= */ undefined,
       this.resourceUrlPolicy,
       this.navigationUrlPolicy,
+      /* openShadow= */ undefined,
+      /* elementFilter= */ undefined,
+      this.elementPostProcessor,
     );
   }
 }
@@ -426,12 +496,90 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
   private openShadow = false;
+  private elementFilter?: ElementFilter;
   allowAnimations(): this {
     this.animationsAllowed = true;
     return this;
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  /**
+   * Allows the given attributes on all sanitized elements and keeps their
+   * values as they are.
+   *
+   * Event handler attributes (`on*`), `style`, and attributes that already have
+   * a policy in the sanitizer table (such as URL attributes) are rejected. Only
+   * pass attributes that don't change how the browser loads resources or runs
+   * code.
+   */
+  allowGlobalAttributes(attributes: ReadonlyArray<string>): this {
+    const allowedGlobalAttributes = new Set<string>(
+      this.sanitizerTable.allowedGlobalAttributes,
+    );
+    const elementPolicies = Array.from(
+      this.sanitizerTable.elementPolicies.values(),
+    );
+    for (const attr of attributes) {
+      const normalized = attr.toLowerCase();
+      if (
+        normalized.startsWith('on') ||
+        normalized === 'style' ||
+        this.sanitizerTable.globalAttributePolicies.has(normalized) ||
+        elementPolicies.some((policy) => policy.has(normalized))
+      ) {
+        throw new Error(`Disallowed global attribute: ${attr}`);
+      }
+      allowedGlobalAttributes.add(normalized);
+    }
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      this.sanitizerTable.elementPolicies,
+      allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
+    return this;
+  }
+  /**
+   * Allows `<label>` and `<input>` elements restricted to `radio` and
+   * `checkbox` types for CSS-driven toggles, dropping `autofocus` and
+   * `autocomplete`.
+   */
+  allowInputElements(): this {
+    const allowedElements = new Set<string>(
+      this.sanitizerTable.allowedElements,
+    );
+    allowedElements.add('LABEL');
+    const elementPolicies = new Map<string, ElementPolicy>(
+      this.sanitizerTable.elementPolicies,
+    );
+    const inputPolicy = new Map<string, AttributePolicy>();
+    for (const attr of ['autofocus', 'autocomplete']) {
+      inputPolicy.set(attr, {
+        policyAction: AttributePolicyAction.DROP,
+      });
+    }
+    elementPolicies.set('INPUT', inputPolicy);
+    this.elementFilter = (node, nodeName, sanitizerTable) => {
+      if (nodeName !== 'INPUT') {
+        return true;
+      }
+      const typePolicy = sanitizerTable.getAttributePolicy('type', nodeName);
+      const typeKept =
+        typePolicy.policyAction === AttributePolicyAction.KEEP ||
+        typePolicy.policyAction === AttributePolicyAction.KEEP_AND_NORMALIZE;
+      const inputType = (node.getAttribute('type') ?? '').toLowerCase();
+      return typeKept && (inputType === 'radio' || inputType === 'checkbox');
+    };
+    this.sanitizerTable = new SanitizerTable(
+      allowedElements,
+      elementPolicies,
+      this.sanitizerTable.allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
     return this;
   }
   /**
@@ -453,6 +601,11 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
    * attributes to the allowlist as well as the `STYLE` element.
    */
   build(): CssSanitizer {
+    if (this.elementPostProcessor && !this.resourceUrlPolicy) {
+      throw new Error(
+        'allowSandboxedIframe() requires withResourceUrlPolicy() to be set',
+      );
+    }
     this.extendSanitizerTableForCss();
     const propertyDiscarders: PropertyDiscarder[] = [];
     if (!this.animationsAllowed) {
@@ -488,6 +641,8 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       this.resourceUrlPolicy,
       this.navigationUrlPolicy,
       this.openShadow,
+      this.elementFilter,
+      this.elementPostProcessor,
     );
   }
   private extendSanitizerTableForCss() {
