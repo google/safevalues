@@ -726,5 +726,58 @@ describe('CssSanitizerBuilder', () => {
       const shadowRoot = findShadowRoot(sanitized);
       expect(shadowRoot).toBeInstanceOf(ShadowRoot);
     });
+
+    it('preserves light-dark() CSS function', () => {
+      const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="color: light-dark(black, white)"></div>',
+      );
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toContain(
+        'light-dark(black, white)',
+      );
+    });
+
+    it('preserves CSS layout and custom property functions', () => {
+      const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="width: calc(100% - 16px); color: var(--fg, black); grid-template-columns: repeat(3, minmax(0, 1fr))"></div>',
+      );
+      const shadowRoot = findShadowRoot(sanitized);
+      const style =
+        shadowRoot?.querySelector('div')?.getAttribute('style') ?? '';
+      expect(style).toContain('calc(100% - 16px)');
+      expect(style).toContain('var(\\2d -fg, black)');
+      expect(style).toContain('repeat(3, minmax(0px, 1fr))');
+    });
+
+    it('drops @media rules by default and allows safe ones with allowMediaQueries', () => {
+      const defaultSanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .build();
+      const defaultFrag = defaultSanitizer.sanitizeToFragment(
+        '<style>@media (prefers-color-scheme: dark) { div { color: white; } }</style>',
+      );
+      const defaultStyles = Array.from(
+        findShadowRoot(defaultFrag)?.querySelectorAll('style') ?? [],
+      )
+        .map((s) => s.textContent ?? '')
+        .join('\n');
+      expect(defaultStyles).not.toContain('@media');
+
+      const mediaSanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowMediaQueries()
+        .build();
+      const mediaFrag = mediaSanitizer.sanitizeToFragment(
+        '<style>@media (prefers-color-scheme: dark) { div { color: white; } }</style>',
+      );
+      const mediaStyles = Array.from(
+        findShadowRoot(mediaFrag)?.querySelectorAll('style') ?? [],
+      )
+        .map((s) => s.textContent ?? '')
+        .join('\n');
+      expect(mediaStyles).toContain('@media (prefers-color-scheme: dark)');
+    });
   });
 });

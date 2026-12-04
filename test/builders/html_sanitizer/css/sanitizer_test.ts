@@ -9,6 +9,7 @@ import {
   UrlPolicyHintsType,
 } from '../../../../src/builders/html_sanitizer/css/../url_policy';
 import {
+  isAllowedMediaCondition,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -108,6 +109,10 @@ describe('sanitizeStyleElement', () => {
       input: 'body { background-image: url("https://www.google.com") }',
       expected: ['body { background-image: url("https://www.google.com/"); }'],
     },
+    {
+      input: '@media (prefers-color-scheme: dark) { body { color: white; } }',
+      expected: [''],
+    },
   ];
   for (const testCase of TEST_CASES) {
     it(`sanitizes ${JSON.stringify(testCase.input)} correctly`, () => {
@@ -122,6 +127,44 @@ describe('sanitizeStyleElement', () => {
       expect(testCase.expected).toContain(sanitized);
     });
   }
+
+  it('allows safe @media queries when allowMediaQueries is true', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media (prefers-color-scheme: dark) { body { color: rgb(255, 255, 255); } :host { color: red; } }
+        @media screen and (max-width: 900px) { .kpi-row { color: red; } }
+        @media (orientation: landscape) and (prefers-reduced-motion: reduce) { div { color: blue; } }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      isAllowedMediaCondition,
+    );
+    expect(sanitized).toBe(
+      '@media (prefers-color-scheme: dark) {\nbody { color: rgb(255, 255, 255); }\n}\n' +
+        '@media screen and (max-width: 900px) {\n.kpi-row { color: red; }\n}\n' +
+        '@media (orientation: landscape) and (prefers-reduced-motion: reduce) {\ndiv { color: blue; }\n}',
+    );
+  });
+
+  it('blocks disallowed @media queries even when allowMediaQueries is true', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media print { body { color: red; } }
+        @media not screen and (min-width: 600px) { body { color: blue; } }
+        @media (hover: hover) { body { color: green; } }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      isAllowedMediaCondition,
+    );
+    expect(sanitized).toBe('');
+  });
 
   describe('without a custom resource url policy', () => {
     it('allows all URLs', () => {
