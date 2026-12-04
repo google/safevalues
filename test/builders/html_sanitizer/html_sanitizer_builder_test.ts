@@ -701,6 +701,23 @@ describe('CssSanitizerBuilder', () => {
       ) as HTMLAnchorElement;
       expect(anchor.href!).toEqual('https://returned.by.policy/');
     });
+
+    it('checks functions inside of functions', () => {
+      const sanitizer = new CssSanitizerBuilder().build();
+      // env() keeps every browser from validating the value while parsing, so
+      // the sanitizer, not the browser, is what drops `.bad`.
+      const input = `<div>Hello</div><style>
+          .ok { color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255)); }
+          .bad { color: light-dark(rgb(0, 0, 0), env(safe-area-inset-top, white)); }
+        </style>`;
+
+      const output = sanitizer.sanitizeToFragment(input);
+
+      const css =
+        findShadowRoot(output)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toContain('.ok { color: light-dark(');
+      expect(css).toContain('.bad {  }');
+    });
   });
 
   describe('shadow DOM', () => {
@@ -725,6 +742,89 @@ describe('CssSanitizerBuilder', () => {
       const sanitized = sanitizer.sanitizeToFragment('<div></div>');
       const shadowRoot = findShadowRoot(sanitized);
       expect(shadowRoot).toBeInstanceOf(ShadowRoot);
+    });
+
+    it('rejects event handlers, style, and attributes with policies in allowGlobalAttributes', () => {
+      const builder = new CssSanitizerBuilder();
+
+      expect(() => builder.allowGlobalAttributes(['onclick'])).toThrowError();
+      expect(() =>
+        builder.allowGlobalAttributes(['ONMOUSEOVER']),
+      ).toThrowError();
+      expect(() => builder.allowGlobalAttributes(['style'])).toThrowError();
+      expect(() => builder.allowGlobalAttributes(['href'])).toThrowError();
+      expect(() => builder.allowGlobalAttributes(['target'])).toThrowError();
+    });
+
+    it('preserves allowlisted attributes passed to allowGlobalAttributes', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowGlobalAttributes(['scope', 'scope-id', 'widget-id'])
+        .build();
+      const frag = sanitizer.sanitizeToFragment(
+        '<div scope="s1" scope-id="id1" widget-id="w1" onclick="alert(1)"></div>',
+      );
+      const div = findShadowRoot(frag)?.querySelector('div');
+      expect(div?.getAttribute('widget-id')).toBe('w1');
+      expect(div?.getAttribute('scope')).toBe('s1');
+      expect(div?.getAttribute('scope-id')).toBe('id1');
+      expect(div?.hasAttribute('onclick')).toBeFalse();
+    });
+
+    it('preserves safe label and radio/checkbox input elements with allowInputElements', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowInputElements()
+        .build();
+      const frag = sanitizer.sanitizeToFragment(
+        '<label><input type="radio" checked value="a" autofocus autocomplete="off" onclick="alert(1)" />Tab</label>' +
+          '<input type="checkbox" disabled />' +
+          '<input type="password" /><input type="file" /><input type="text" /><input />',
+      );
+      const inputs = findShadowRoot(frag)?.querySelectorAll('input');
+      expect(inputs?.length).toBe(2);
+      const radio = inputs?.[0];
+      expect(radio?.getAttribute('type')).toBe('radio');
+      expect(radio?.hasAttribute('checked')).toBeTrue();
+      expect(radio?.hasAttribute('autofocus')).toBeFalse();
+      expect(radio?.hasAttribute('autocomplete')).toBeFalse();
+      expect(radio?.hasAttribute('onclick')).toBeFalse();
+      expect(inputs?.[1]?.getAttribute('type')).toBe('checkbox');
+      expect(inputs?.[1]?.hasAttribute('disabled')).toBeTrue();
+    });
+
+    it('enforces sandbox directives on iframes with allowSandboxedIframe', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowSandboxedIframe(['allow-scripts'])
+        .withResourceUrlPolicy((url) => url)
+        .build();
+      const frag = sanitizer.sanitizeToFragment(
+        '<iframe src="https://example.com" name="frm" srcdoc="<script>1</script>" sandbox="allow-same-origin"></iframe>',
+      );
+      const iframe = findShadowRoot(frag)?.querySelector('iframe');
+      expect(iframe).not.toBeNull();
+      expect(iframe?.getAttribute('src')).toBe('https://example.com/');
+      expect(iframe?.getAttribute('sandbox')).toBe('allow-scripts');
+      expect(iframe?.hasAttribute('srcdoc')).toBeFalse();
+      expect(iframe?.hasAttribute('name')).toBeFalse();
+
+      expect(() =>
+        new CssSanitizerBuilder().allowSandboxedIframe([
+          'allow-scripts',
+          'allow-same-origin',
+        ]),
+      ).toThrowError();
+      expect(() =>
+        new CssSanitizerBuilder().allowSandboxedIframe([
+          'allow-top-navigation',
+        ]),
+      ).toThrowError();
+      expect(() =>
+        new CssSanitizerBuilder()
+          .allowSandboxedIframe(['allow-scripts'])
+          .build(),
+      ).toThrowError();
     });
   });
 });
