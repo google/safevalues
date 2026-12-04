@@ -10,6 +10,8 @@ import {
   CSS_PROPERTY_ALLOWLIST,
 } from './css/allowlists.js';
 import {
+  isAllowedMediaCondition,
+  MediaQueryFilter,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -24,8 +26,8 @@ import {
   AttributePolicy,
   AttributePolicyAction,
   ElementPolicy,
-  SanitizerTable,
   isCustomElement,
+  SanitizerTable,
 } from './sanitizer_table/sanitizer_table.js';
 import {UrlPolicy} from './url_policy.js';
 /**
@@ -425,6 +427,7 @@ export class HtmlSanitizerBuilder extends BaseSanitizerBuilder<HtmlSanitizer> {
 export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
+  private mediaQueryFilter?: MediaQueryFilter;
   private openShadow = false;
   allowAnimations(): this {
     this.animationsAllowed = true;
@@ -432,6 +435,10 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  allowMediaQueries(): this {
+    this.mediaQueryFilter = isAllowedMediaCondition;
     return this;
   }
   /**
@@ -471,6 +478,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         this.resourceUrlPolicy,
         this.animationsAllowed,
         propertyDiscarders,
+        this.mediaQueryFilter,
       );
     const styleAttributeSanitizer = (cssText: string) =>
       sanitizeStyleAttribute(
