@@ -30,6 +30,14 @@ function escapeString(str: string): string {
  * @return The escaped identifier.
  */
 export function escapeIdent(ident: string): string {
+  // Custom property names must start with two literal hyphens. Escaping the
+  // leading hyphen (e.g. `\2d -foo`) prevents browsers from recognizing them.
+  if (ident.indexOf('--') === 0) {
+    return (
+      '--' +
+      ident.slice(2).replace(/[^A-Za-z0-9_-]/g, (c) => escapeCodePoint(c))
+    );
+  }
   // We don't generally escape digits or "-" in identifiers, however we do need
   // to do this for the first character to avoid ambiguity.
   //
