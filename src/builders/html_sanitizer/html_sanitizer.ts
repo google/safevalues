@@ -62,6 +62,13 @@ export interface CssSanitizer {
 /** A function that sanitizes a CSS string. */
 export type CssSanitizationFn = (css: string) => string;
 
+/** A predicate to filter allowed elements during sanitization. */
+export type ElementFilter = (
+  node: Element,
+  nodeName: string,
+  sanitizerTable: SanitizerTable,
+) => boolean;
+
 /** Implementation for `HtmlSanitizer` */
 export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
   private changes: string[] = [];
@@ -73,6 +80,7 @@ export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
     private readonly resourceUrlPolicy?: UrlPolicy | undefined,
     private readonly navigationUrlPolicy?: UrlPolicy | undefined,
     private readonly openShadow?: boolean,
+    private readonly elementFilter?: ElementFilter,
   ) {
     ensureTokenIsValid(token);
   }
@@ -353,6 +361,13 @@ export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
     }
 
     if (this.sanitizerTable.isAllowedElement(nodeName)) {
+      if (
+        this.elementFilter &&
+        !this.elementFilter(node, nodeName, this.sanitizerTable)
+      ) {
+        this.recordChange(`Element: ${nodeName} was dropped`);
+        return 2; // NodeFilter.FILTER_REJECT
+      }
       return 1; // NodeFilter.FILTER_ACCEPT
     }
 

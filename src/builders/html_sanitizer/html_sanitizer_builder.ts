@@ -16,6 +16,7 @@ import {
 } from './css/sanitizer.js';
 import {
   CssSanitizer,
+  ElementFilter,
   HtmlSanitizer,
   HtmlSanitizerImpl,
 } from './html_sanitizer.js';
@@ -426,12 +427,90 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
   private openShadow = false;
+  private elementFilter?: ElementFilter;
   allowAnimations(): this {
     this.animationsAllowed = true;
     return this;
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  /**
+   * Allows the given attributes on all sanitized elements and keeps their
+   * values as they are.
+   *
+   * Event handler attributes (`on*`), `style`, and attributes that already have
+   * a policy in the sanitizer table (such as URL attributes) are rejected. Only
+   * pass attributes that don't change how the browser loads resources or runs
+   * code.
+   */
+  allowGlobalAttributes(attributes: ReadonlyArray<string>): this {
+    const allowedGlobalAttributes = new Set<string>(
+      this.sanitizerTable.allowedGlobalAttributes,
+    );
+    const elementPolicies = Array.from(
+      this.sanitizerTable.elementPolicies.values(),
+    );
+    for (const attr of attributes) {
+      const normalized = attr.toLowerCase();
+      if (
+        normalized.startsWith('on') ||
+        normalized === 'style' ||
+        this.sanitizerTable.globalAttributePolicies.has(normalized) ||
+        elementPolicies.some((policy) => policy.has(normalized))
+      ) {
+        throw new Error(`Disallowed global attribute: ${attr}`);
+      }
+      allowedGlobalAttributes.add(normalized);
+    }
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      this.sanitizerTable.elementPolicies,
+      allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
+    return this;
+  }
+  /**
+   * Allows `<label>` and `<input>` elements restricted to `radio` and
+   * `checkbox` types for CSS-driven toggles, dropping `autofocus` and
+   * `autocomplete`.
+   */
+  allowInputElements(): this {
+    const allowedElements = new Set<string>(
+      this.sanitizerTable.allowedElements,
+    );
+    allowedElements.add('LABEL');
+    const elementPolicies = new Map<string, ElementPolicy>(
+      this.sanitizerTable.elementPolicies,
+    );
+    const inputPolicy = new Map<string, AttributePolicy>();
+    for (const attr of ['autofocus', 'autocomplete']) {
+      inputPolicy.set(attr, {
+        policyAction: AttributePolicyAction.DROP,
+      });
+    }
+    elementPolicies.set('INPUT', inputPolicy);
+    this.elementFilter = (node, nodeName, sanitizerTable) => {
+      if (nodeName !== 'INPUT') {
+        return true;
+      }
+      const typePolicy = sanitizerTable.getAttributePolicy('type', nodeName);
+      const typeKept =
+        typePolicy.policyAction === AttributePolicyAction.KEEP ||
+        typePolicy.policyAction === AttributePolicyAction.KEEP_AND_NORMALIZE;
+      const inputType = (node.getAttribute('type') ?? '').toLowerCase();
+      return typeKept && (inputType === 'radio' || inputType === 'checkbox');
+    };
+    this.sanitizerTable = new SanitizerTable(
+      allowedElements,
+      elementPolicies,
+      this.sanitizerTable.allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
     return this;
   }
   /**
@@ -488,6 +567,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       this.resourceUrlPolicy,
       this.navigationUrlPolicy,
       this.openShadow,
+      this.elementFilter,
     );
   }
   private extendSanitizerTableForCss() {
