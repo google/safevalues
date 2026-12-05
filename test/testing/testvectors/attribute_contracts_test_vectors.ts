@@ -324,10 +324,6 @@ export const GLOBAL_ATTRIBUTE_CONTRACTS: GlobalAttributeContractVector[] = [
     action: SetAttributeAction.ALLOW,
   },
   {
-    attributeName: 'high',
-    action: SetAttributeAction.ALLOW,
-  },
-  {
     attributeName: 'inert',
     action: SetAttributeAction.ALLOW,
   },
@@ -345,10 +341,6 @@ export const GLOBAL_ATTRIBUTE_CONTRACTS: GlobalAttributeContractVector[] = [
   },
   {
     attributeName: 'loop',
-    action: SetAttributeAction.ALLOW,
-  },
-  {
-    attributeName: 'low',
     action: SetAttributeAction.ALLOW,
   },
   {
@@ -385,10 +377,6 @@ export const GLOBAL_ATTRIBUTE_CONTRACTS: GlobalAttributeContractVector[] = [
   },
   {
     attributeName: 'open',
-    action: SetAttributeAction.ALLOW,
-  },
-  {
-    attributeName: 'optimum',
     action: SetAttributeAction.ALLOW,
   },
   {
