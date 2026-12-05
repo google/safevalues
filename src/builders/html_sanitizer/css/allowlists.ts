@@ -483,6 +483,7 @@ export const CSS_FUNCTION_ALLOWLIST: Set<string> = new Set([
   // go/keep-sorted start
   'alpha',
   'cubic-bezier',
+  'light-dark',
   'linear-gradient',
   'matrix',
   'perspective',

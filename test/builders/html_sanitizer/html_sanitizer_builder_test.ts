@@ -701,6 +701,23 @@ describe('CssSanitizerBuilder', () => {
       ) as HTMLAnchorElement;
       expect(anchor.href!).toEqual('https://returned.by.policy/');
     });
+
+    it('checks functions inside of functions', () => {
+      const sanitizer = new CssSanitizerBuilder().build();
+      // env() keeps every browser from validating the value while parsing, so
+      // the sanitizer, not the browser, is what drops `.bad`.
+      const input = `<div>Hello</div><style>
+          .ok { color: light-dark(rgb(0, 0, 0), rgb(255, 255, 255)); }
+          .bad { color: light-dark(rgb(0, 0, 0), env(safe-area-inset-top, white)); }
+        </style>`;
+
+      const output = sanitizer.sanitizeToFragment(input);
+
+      const css =
+        findShadowRoot(output)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toContain('.ok { color: light-dark(');
+      expect(css).toContain('.bad {  }');
+    });
   });
 
   describe('shadow DOM', () => {
