@@ -38,4 +38,13 @@ describe('setSvgUseHref', () => {
     setSvgUseHref(element, 'javascript:alert(1)');
     expect(element.href.baseVal).toEqual('unchanged');
   });
+
+  it('can not set invalid URLs', () => {
+    setSvgUseHref(element, 'http://[::1');
+    expect(element.href.baseVal).toEqual('unchanged');
+    setSvgUseHref(element, 'http://foo:99999');
+    expect(element.href.baseVal).toEqual('unchanged');
+    setSvgUseHref(element, 'https://');
+    expect(element.href.baseVal).toEqual('unchanged');
+  });
 });

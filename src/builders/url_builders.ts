@@ -8,21 +8,18 @@ import '../environment/dev.js';
 
 /**
  * Extracts the scheme from the given URL. If the URL is relative, https: is
- * assumed.
+ * assumed. Returns undefined if the URL fails to parse.
  * @param url The URL to extract the scheme from.
- * @return the URL scheme.
+ * @return the URL scheme, or undefined if the URL is invalid.
  */
 export function extractScheme(url: string): string | undefined {
   let parsedUrl;
   try {
-    parsedUrl = new URL(url);
+    // Pass a synthetic https: base so relative URLs resolve to https:, while
+    // invalid URLs still throw instead of being treated as relative.
+    parsedUrl = new URL(url, 'https://a');
   } catch (e) {
-    // According to https://url.spec.whatwg.org/#constructors, the URL
-    // constructor with one parameter throws if `url` is not absolute. In this
-    // case, we are sure that no explicit scheme (javascript: ) is set.
-    // This can also be a URL parsing error, but in this case the URL won't be
-    // run anyway.
-    return 'https:';
+    return undefined;
   }
   return parsedUrl.protocol;
 }

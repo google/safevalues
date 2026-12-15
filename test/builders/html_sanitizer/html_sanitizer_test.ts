@@ -61,6 +61,14 @@ describe('sanitizeHtml', () => {
       expected: '<a href="about:invalid#zClosurez"></a>',
     },
     {
+      html: '<a href="http://[::1"></a>',
+      expected: '<a href="about:invalid#zClosurez"></a>',
+    },
+    {
+      html: '<a href="http://foo:99999"></a>',
+      expected: '<a href="about:invalid#zClosurez"></a>',
+    },
+    {
       html: 'ab<script>alert(1)</script>cd',
       expected: 'abcd',
     },

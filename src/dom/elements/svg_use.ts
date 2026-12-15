@@ -14,7 +14,7 @@ import '../../environment/dev.js';
  */
 export function setSvgUseHref(useEl: SVGUseElement, url: string): void {
   const scheme = extractScheme(url);
-  if (scheme === 'javascript:' || scheme === 'data:') {
+  if (scheme === undefined || scheme === 'javascript:' || scheme === 'data:') {
     if (process.env.NODE_ENV !== 'production') {
       const msg = `A URL with content '${url}' was sanitized away.`;
       console.error(msg);
