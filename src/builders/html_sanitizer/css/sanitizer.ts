@@ -32,6 +32,8 @@ import {CssToken, CssTokenKind} from './tokens.js';
  */
 export type PropertyDiscarder = (name: string) => boolean;
 
+export type MediaQueryFilter = (condition: string) => boolean;
+
 class CssSanitizer {
   private readonly inertDocument: Document;
 
@@ -41,6 +43,7 @@ class CssSanitizer {
     private readonly resourceUrlPolicy: UrlPolicy | undefined,
     private readonly allowKeyframes: boolean,
     private readonly propertyDiscarders: PropertyDiscarder[],
+    private readonly mediaQueryFilter?: MediaQueryFilter,
   ) {
     this.inertDocument = document.implementation.createHTMLDocument();
   }
@@ -193,6 +196,26 @@ class CssSanitizer {
     return `@keyframes ${escapeIdent(keyframesRule.name)} { ${keyframeRules.join(' ')} }`;
   }
 
+  private sanitizeMediaRule(mediaRule: CSSMediaRule): string | null {
+    if (!this.mediaQueryFilter) {
+      return null;
+    }
+    const condition = mediaRule.conditionText.trim();
+    if (!this.mediaQueryFilter(condition)) {
+      return null;
+    }
+    const innerRules: string[] = [];
+    for (const rule of mediaRule.cssRules) {
+      if (rule instanceof CSSStyleRule) {
+        const sanitizedRule = this.sanitizeStyleRule(rule);
+        if (sanitizedRule) {
+          innerRules.push(sanitizedRule);
+        }
+      }
+    }
+    return `@media ${condition} {\n${innerRules.join('\n')}\n}`;
+  }
+
   private isPropertyNameAllowed(name: string): boolean {
     if (!this.propertyAllowlist.has(name)) {
       return false;
@@ -275,6 +298,11 @@ class CssSanitizer {
         if (sanitizedRule) {
           output.push(sanitizedRule);
         }
+      } else if (rule instanceof CSSMediaRule) {
+        const sanitizedRule = this.sanitizeMediaRule(rule);
+        if (sanitizedRule) {
+          output.push(sanitizedRule);
+        }
       }
     }
 
@@ -300,6 +328,7 @@ export function sanitizeStyleElement(
   resourceUrlPolicy: UrlPolicy | undefined,
   allowKeyframes: boolean,
   propertyDiscarders: PropertyDiscarder[],
+  mediaQueryFilter?: MediaQueryFilter,
 ): string {
   return new CssSanitizer(
     propertyAllowlist,
@@ -307,7 +336,50 @@ export function sanitizeStyleElement(
     resourceUrlPolicy,
     allowKeyframes,
     propertyDiscarders,
+    mediaQueryFilter,
   ).sanitizeStyleElement(cssText);
+}
+
+const ALLOWED_MEDIA_FEATURE_PATTERNS: readonly RegExp[] = [
+  /^\(\s*prefers-color-scheme\s*:\s*(?:dark|light)\s*\)$/,
+  /^\(\s*prefers-reduced-motion\s*:\s*(?:reduce|no-preference)\s*\)$/,
+  /^\(\s*prefers-contrast\s*:\s*(?:more|less|no-preference|custom)\s*\)$/,
+  /^\(\s*(?:min-|max-)?(?:device-)?width\s*:\s*\d+(?:\.\d+)?(?:px|em|rem)\s*\)$/,
+  /^\(\s*orientation\s*:\s*(?:portrait|landscape)\s*\)$/,
+  /^\(\s*(?:min-|max-)?resolution\s*:\s*\d+(?:\.\d+)?(?:dpi|dpcm|dppx|x)\s*\)$/,
+];
+
+function isAllowedMediaFeature(expr: string): boolean {
+  return ALLOWED_MEDIA_FEATURE_PATTERNS.some((pattern) => pattern.test(expr));
+}
+
+function isAllowedSingleMediaQuery(query: string): boolean {
+  const parts = query.split(/\s+and\s+/);
+  if (parts.length === 0) {
+    return false;
+  }
+  let featureStartIndex = 0;
+  const first = parts[0].trim();
+  if (/^(?:only\s+)?(?:all|screen)$/.test(first)) {
+    featureStartIndex = 1;
+    if (parts.length === 1) {
+      return true;
+    }
+  }
+  for (let i = featureStartIndex; i < parts.length; i++) {
+    if (!isAllowedMediaFeature(parts[i].trim())) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isAllowedMediaCondition(condition: string): boolean {
+  const queries = condition.split(',');
+  return (
+    queries.length > 0 &&
+    queries.every((q) => isAllowedSingleMediaQuery(q.trim()))
+  );
 }
 
 /**

@@ -10,6 +10,8 @@ import {
   CSS_PROPERTY_ALLOWLIST,
 } from './css/allowlists.js';
 import {
+  isAllowedMediaCondition,
+  MediaQueryFilter,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -24,8 +26,8 @@ import {
   AttributePolicy,
   AttributePolicyAction,
   ElementPolicy,
-  SanitizerTable,
   isCustomElement,
+  SanitizerTable,
 } from './sanitizer_table/sanitizer_table.js';
 import {UrlPolicy} from './url_policy.js';
 /**
@@ -425,6 +427,7 @@ export class HtmlSanitizerBuilder extends BaseSanitizerBuilder<HtmlSanitizer> {
 export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
+  private mediaQueryFilter?: MediaQueryFilter;
   private openShadow = false;
   allowAnimations(): this {
     this.animationsAllowed = true;
@@ -432,6 +435,39 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  allowMediaQueries(): this {
+    this.mediaQueryFilter = isAllowedMediaCondition;
+    return this;
+  }
+  /**
+   * Allows a restricted set of safe global attributes (currently `'scope'` and
+   * `'scope-id'`) on sanitized elements.
+   */
+  allowGlobalAttributes(attributes: ReadonlyArray<'scope' | 'scope-id'>): this {
+    const allowedExtraAttributes = new Set(['scope', 'scope-id']);
+    const allowedGlobalAttributes = new Set<string>(
+      this.sanitizerTable.allowedGlobalAttributes,
+    );
+    for (const attr of attributes) {
+      const normalized = attr.toLowerCase();
+      if (
+        !allowedExtraAttributes.has(normalized) ||
+        normalized === 'style' ||
+        this.sanitizerTable.globalAttributePolicies.has(normalized)
+      ) {
+        throw new Error(`Disallowed global attribute: ${attr}`);
+      }
+      allowedGlobalAttributes.add(normalized);
+    }
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      this.sanitizerTable.elementPolicies,
+      allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
     return this;
   }
   /**
@@ -471,6 +507,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         this.resourceUrlPolicy,
         this.animationsAllowed,
         propertyDiscarders,
+        this.mediaQueryFilter,
       );
     const styleAttributeSanitizer = (cssText: string) =>
       sanitizeStyleAttribute(
