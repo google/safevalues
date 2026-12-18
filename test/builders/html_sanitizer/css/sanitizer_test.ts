@@ -108,6 +108,10 @@ describe('sanitizeStyleElement', () => {
       input: 'body { background-image: url("https://www.google.com") }',
       expected: ['body { background-image: url("https://www.google.com/"); }'],
     },
+    {
+      input: '@media (prefers-color-scheme: dark) { body { color: white; } }',
+      expected: [''],
+    },
   ];
   for (const testCase of TEST_CASES) {
     it(`sanitizes ${JSON.stringify(testCase.input)} correctly`, () => {
@@ -122,6 +126,46 @@ describe('sanitizeStyleElement', () => {
       expect(testCase.expected).toContain(sanitized);
     });
   }
+
+  it('allows @media rules and sanitizes inner rules when allowMediaQueries is true', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media (prefers-color-scheme: dark) { body { color: rgb(255, 255, 255); } :host { color: red; } }
+        @media screen and (max-width: 900px) { .kpi-row { color: red; } }
+        @media (orientation: landscape) and (prefers-reduced-motion: reduce) { div { color: blue; } }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      undefined,
+      true,
+    );
+    expect(sanitized).toBe(
+      '@media (prefers-color-scheme: dark) {\nbody { color: rgb(255, 255, 255); }\n}\n' +
+        '@media screen and (max-width: 900px) {\n.kpi-row { color: red; }\n}\n' +
+        '@media (orientation: landscape) and (prefers-reduced-motion: reduce) {\ndiv { color: blue; }\n}',
+    );
+  });
+
+  it('drops @media rules with breakout tokens when allowMediaQueries is true', () => {
+    const sanitized = sanitizeStyleElement(
+      `@media (foo: </\\73 tyle><img src=x onerror=alert(1)>) {
+        div {
+          color: blue;
+        }
+      }`,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      undefined,
+      true,
+    );
+    expect(sanitized).toBe('');
+  });
 
   describe('without a custom resource url policy', () => {
     it('allows all URLs', () => {

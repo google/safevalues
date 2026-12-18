@@ -744,5 +744,332 @@ describe('CssSanitizerBuilder', () => {
       const shadowRoot = findShadowRoot(sanitized);
       expect(shadowRoot).toBeInstanceOf(ShadowRoot);
     });
+
+    describe('allowCssVariablePrefixes', () => {
+      it('drops var() by default', () => {
+        const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+        const sanitized = sanitizer.sanitizeToFragment(
+          '<div style="color: var(--mat-fg, black)"></div>',
+        );
+
+        const shadowRoot = findShadowRoot(sanitized);
+        expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+          '',
+        );
+      });
+
+      for (const prefix of ['--', 'mat-', '']) {
+        it(`rejects invalid prefix '${prefix}'`, () => {
+          const builder = new CssSanitizerBuilder();
+
+          expect(() => builder.allowCssVariablePrefixes([prefix])).toThrow();
+        });
+      }
+
+      it('ignores an empty prefix list', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes([])
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(
+          '<div style="color: var(--mat-fg, black)"></div>',
+        );
+
+        const shadowRoot = findShadowRoot(sanitized);
+        expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+          '',
+        );
+      });
+
+      it('preserves literal "--" prefix and filters by configured prefixes', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-', '--theme-'])
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(`
+          <style>
+            .a {
+              color: var(--mat-fg, black);
+              background-color: var(--secret-bg, red);
+            }
+            .b {
+              color: var(--theme-on-surface);
+            }
+            .c {
+              color: var(--mat-a\\.b);
+            }
+          </style>
+          <div style="color: var(--mat-fg, black); background-color: var(--other, red)"></div>
+        `);
+
+        const shadowRoot = findShadowRoot(sanitized);
+        const css = shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toContain('color: var(--mat-fg, black);');
+        expect(css).toContain('color: var(--theme-on-surface);');
+        expect(css).toContain('color: var(--mat-a\\2e b);');
+        expect(css).not.toContain('--secret-bg');
+        expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+          'color: var(--mat-fg, black);',
+        );
+      });
+
+      it('recovers pending-substitution shorthands using var()', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-'])
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(`
+          <style>
+            .card {
+              border: 1px solid var(--mat-divider, #dadce0);
+              background: var(--mat-bg, #ffffff) !important;
+            }
+          </style>
+          <div style="border: 1px solid var(--mat-divider, #dadce0)"></div>
+        `);
+
+        const shadowRoot = findShadowRoot(sanitized);
+        const css = shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toContain('border: 1px solid var(--mat-divider, #dadce0);');
+        expect(css).toContain('background: var(--mat-bg, #ffffff) !important;');
+        expect(
+          shadowRoot?.querySelector('div')?.getAttribute('style'),
+        ).toContain('border: 1px solid var(--mat-divider, #dadce0);');
+      });
+
+      it('does not duplicate non-var shorthands alongside their longhands', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-'])
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(`
+          <style>
+            .card {
+              border: 1px solid red;
+              padding: var(--mat-pad, 8px);
+            }
+          </style>
+        `);
+
+        const css =
+          findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toContain('padding: var(--mat-pad, 8px);');
+        expect(css).toContain('border-top-width: 1px;');
+        expect(css).not.toContain('border: 1px solid red;');
+      });
+
+      it('validates fallback arguments recursively and enforces resourceUrlPolicy', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-'])
+          .withResourceUrlPolicy((url) =>
+            url.hostname === 'allowed.test'
+              ? new URL('https://rewritten.test/ok.png')
+              : null,
+          )
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(`
+          <style>
+            .ok {
+              color: var(--mat-a, var(--mat-b, light-dark(black, white)));
+            }
+            .ok-ws {
+              color: var( --mat-a , black );
+            }
+            .ok-url {
+              background-image: var(--mat-bg, url("https://allowed.test/a.png"));
+            }
+            .ok-url-ws {
+              background-image: var(--mat-bg, url( "https://allowed.test/b.png" ));
+            }
+            .bad-var {
+              color: var(--mat-a, var(--secret));
+            }
+            .bad-fn {
+              color: var(--mat-a, env(safe-area-inset-top, black));
+            }
+            .bad-url {
+              background-image: var(--mat-bg, url("https://evil.test/x.png"));
+            }
+          </style>
+        `);
+
+        const css =
+          findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toContain(
+          'color: var(--mat-a, var(--mat-b, light-dark(black, white)));',
+        );
+        expect(css).toContain('color: var( --mat-a , black );');
+        expect(css).toContain(
+          'background-image: var(--mat-bg, url("https://rewritten.test/ok.png"));',
+        );
+        const okUrlWsRule =
+          css?.split('\n').find((line) => line.startsWith('.ok-url-ws ')) ?? '';
+        expect([
+          // Chrome and Firefox preserve whitespace after `url(` inside `var()`.
+          '.ok-url-ws { background-image: var(--mat-bg, url( "https://rewritten.test/ok.png" )); }',
+          // Safari strips leading whitespace after `url(`.
+          '.ok-url-ws { background-image: var(--mat-bg, url("https://rewritten.test/ok.png" )); }',
+        ]).toContain(okUrlWsRule);
+        expect(css).not.toContain('--secret');
+        expect(css).not.toContain('env(');
+        expect(css).not.toContain('evil.test');
+      });
+
+      it('rejects "all" property with var()', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-'])
+          .build();
+
+        const sanitized = sanitizer.sanitizeToFragment(
+          '<div style="all: var(--mat-reset)"></div>',
+        );
+
+        const shadowRoot = findShadowRoot(sanitized);
+        expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+          '',
+        );
+      });
+
+      it('drops breakout tokens and clamps out-of-range escapes in var()', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowCssVariablePrefixes(['--mat-'])
+          .build();
+        const payload = 'var(--mat-x) </\\73 tyle><img src=x onerror=alert`1`>';
+
+        const sanitized = sanitizer.sanitizeToFragment(`
+          <style>
+            div {
+              color: ${payload};
+              border-color: var(--mat-a, red </\\73 tyle><img src=x>);
+              background-color: var(--mat-y, \\ffffff );
+            }
+          </style>
+          <div style="color: ${payload.replace(/</g, '&lt;')}"></div>
+        `);
+
+        const shadowRoot = findShadowRoot(sanitized);
+        expect(shadowRoot?.innerHTML).not.toContain('</style><img');
+        expect(
+          shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent,
+        ).not.toContain('border-color');
+        expect(
+          shadowRoot?.querySelector('div')?.getAttribute('style') ?? '',
+        ).not.toContain('<');
+      });
+    });
+
+    describe('allowRadioAndCheckboxInputs', () => {
+      function getSanitizedHtml(frag: DocumentFragment): string {
+        const shadowRoot = findShadowRoot(frag);
+        return Array.from(shadowRoot?.children ?? [])
+          .filter((el) => el.id !== 'safevalues-internal-style')
+          .map((el) => el.outerHTML)
+          .join('');
+      }
+
+      it('allows label with "for" by default and strips input by default', () => {
+        const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+        const frag = sanitizer.sanitizeToFragment(`
+          <label for="tab-1">Tab 1</label>
+          <input type="radio" id="tab-1" />
+        `);
+
+        expect(getSanitizedHtml(frag)).toBe('<label for="tab-1">Tab 1</label>');
+      });
+
+      it('does not allow label in light-DOM HtmlSanitizerBuilder', () => {
+        const sanitizer = new HtmlSanitizerBuilder().build();
+
+        const sanitized = sanitizer.sanitize(
+          '<label for="tab-1">Tab 1</label>',
+        );
+
+        expect(sanitized.toString()).toBe('');
+      });
+
+      it('preserves radio and checkbox inputs and drops unsafe attributes/types', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowRadioAndCheckboxInputs()
+          .build();
+
+        const frag = sanitizer.sanitizeToFragment(`
+          <label for="t1">
+            <input id="t1" type="RADIO" checked value="a" autofocus autocomplete="off" list="dl" onclick="alert(1)" />
+            Tab
+          </label>
+          <input type="CheckBox" disabled />
+          <!-- U+212A Kelvin sign folds to 'k' under Unicode toLowerCase(), but browsers treat it as type="text". -->
+          <input type="chec\u212Abox" />
+          <input type=" radio " />
+          <input type="password" />
+          <input type="file" />
+          <input type="text" />
+          <input />
+        `);
+
+        expect(getSanitizedHtml(frag)).toBe(
+          `<label for="t1">
+            <input id="t1" type="RADIO" checked="" value="a">
+            Tab
+          </label><input type="CheckBox" disabled="">`,
+        );
+      });
+
+      it('drops input elements when onlyAllowAttributes strips "type"', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowRadioAndCheckboxInputs()
+          .onlyAllowAttributes(new Set(['id']))
+          .build();
+
+        const frag = sanitizer.sanitizeToFragment(
+          '<input id="t1" type="radio" />',
+        );
+
+        expect(getSanitizedHtml(frag)).toBe('');
+      });
+    });
+
+    describe('allowMediaQueries', () => {
+      it('drops @media rules by default', () => {
+        const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+        const frag = sanitizer.sanitizeToFragment(
+          '<style>@media (max-width: 600px) { div { color: white; } }</style>',
+        );
+
+        const css =
+          findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toBe('');
+      });
+
+      it('allows @media rules after allowMediaQueries is called', () => {
+        const sanitizer = new CssSanitizerBuilder()
+          .withOpenShadow()
+          .allowMediaQueries()
+          .build();
+
+        const frag = sanitizer.sanitizeToFragment(
+          '<style>@media (max-width: 600px) { div { color: white; } }</style>',
+        );
+
+        const css =
+          findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+        expect(css).toBe(
+          '@media (max-width: 600px) {\ndiv { color: white; }\n}',
+        );
+      });
+    });
   });
 });
