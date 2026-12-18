@@ -10,6 +10,8 @@ import {
   CSS_PROPERTY_ALLOWLIST,
 } from './css/allowlists.js';
 import {
+  createCssVariableSupport,
+  CssVariableSupport,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -24,8 +26,8 @@ import {
   AttributePolicy,
   AttributePolicyAction,
   ElementPolicy,
-  SanitizerTable,
   isCustomElement,
+  SanitizerTable,
 } from './sanitizer_table/sanitizer_table.js';
 import {UrlPolicy} from './url_policy.js';
 /**
@@ -426,12 +428,50 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private animationsAllowed = false;
   private transitionsAllowed = false;
   private openShadow = false;
+  private cssVariablePrefixes?: Set<string>;
+  private cssVariableSupport?: CssVariableSupport;
   allowAnimations(): this {
     this.animationsAllowed = true;
     return this;
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  /**
+   * Allows reading host CSS custom properties via `var()` whose names start
+   * with one of the given prefixes (e.g. `['--mat-']`).
+   *
+   * - Sanitized CSS cannot define custom properties (read-only for host-defined
+   *   variables).
+   * - Matching host variables inherit into the shadow DOM and can be rendered
+   *   (e.g. via `content: var(...)`).
+   * - If a matching host variable holds a `url(...)` value, referencing it via
+   *   `var()` bypasses `resourceUrlPolicy` because the sanitizer does not see
+   *   host values at sanitization time.
+   * - Matching is a raw case-sensitive string prefix (so `'--mat'` also matches
+   *   `'--matrix'`; callers should generally include a trailing `-`).
+   * - Each prefix must start with `--` and contain at least one character after
+   *   `--` (a bare `'--'` wildcard is rejected). Repeated calls are additive.
+   */
+  allowCssVariablePrefixes(prefixes: readonly string[]): this {
+    if (prefixes.length === 0) {
+      return this;
+    }
+    for (const prefix of prefixes) {
+      if (prefix.indexOf('--') !== 0 || prefix.length <= 2) {
+        throw new Error(
+          `CSS variable prefix must start with "--" and have at least one character after "--": ${prefix}`,
+        );
+      }
+    }
+    this.cssVariablePrefixes ??= new Set<string>();
+    for (const prefix of prefixes) {
+      this.cssVariablePrefixes.add(prefix);
+    }
+    this.cssVariableSupport = createCssVariableSupport([
+      ...this.cssVariablePrefixes,
+    ]);
     return this;
   }
   /**
@@ -463,6 +503,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
     if (!this.transitionsAllowed) {
       propertyDiscarders.push((property) => /^transition(-|$)/.test(property));
     }
+    const cssVariableSupport = this.cssVariableSupport;
     const styleElementSanitizer = (cssText: string) =>
       sanitizeStyleElement(
         cssText,
@@ -471,6 +512,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         this.resourceUrlPolicy,
         this.animationsAllowed,
         propertyDiscarders,
+        cssVariableSupport,
       );
     const styleAttributeSanitizer = (cssText: string) =>
       sanitizeStyleAttribute(
@@ -479,6 +521,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         CSS_FUNCTION_ALLOWLIST,
         this.resourceUrlPolicy,
         propertyDiscarders,
+        cssVariableSupport,
       );
     return new HtmlSanitizerImpl(
       this.sanitizerTable,
