@@ -586,6 +586,24 @@ describe('CssSanitizerBuilder', () => {
       expect(div?.getAttribute('style')).toBe('color: red;');
     });
 
+    it('preserves white-space: nowrap and text-wrap: balance', () => {
+      const sanitizer = new CssSanitizerBuilder().build();
+      const input = `<div style="white-space: nowrap;"></div><span style="text-wrap: balance;"></span>`;
+      const output = sanitizer.sanitizeToFragment(input);
+      const root = findShadowRoot(output);
+      const divStyle = root?.querySelector('div')?.getAttribute('style');
+      const spanStyle = root?.querySelector('span')?.getAttribute('style');
+      expect([
+        'white-space: nowrap;',
+        'text-wrap-mode: nowrap;white-space-collapse: collapse;',
+      ]).toContain(divStyle ?? '');
+      expect([
+        'text-wrap: balance;',
+        'text-wrap-mode: initial;text-wrap-style: balance;',
+        'text-wrap-mode: wrap;text-wrap-style: balance;',
+      ]).toContain(spanStyle ?? '');
+    });
+
     it('disallows animations by default', () => {
       const sanitizer = new CssSanitizerBuilder().build();
       const input = `

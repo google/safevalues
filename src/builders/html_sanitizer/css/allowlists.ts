@@ -407,6 +407,8 @@ export const CSS_PROPERTY_ALLOWLIST: Set<string> = new Set([
   'text-underline-offset',
   'text-underline-position',
   'text-wrap',
+  'text-wrap-mode',
+  'text-wrap-style',
   // 'timeline-scope', -> experimental
   'top',
   // 'touch-action', -> affects behavior
