@@ -24,6 +24,155 @@ import {escapeIdent, serializeTokens} from './serializer.js';
 import {tokenizeCss} from './tokenizer.js';
 import {CssToken, CssTokenKind} from './tokens.js';
 
+const ALLOWED_VAR_TOKEN_KINDS = new Set<CssTokenKind>([
+  CssTokenKind.CLOSE_PAREN,
+  CssTokenKind.CLOSE_SQUARE,
+  CssTokenKind.COMMA,
+  CssTokenKind.DIMENSION,
+  CssTokenKind.EOF,
+  CssTokenKind.FUNCTION,
+  CssTokenKind.HASH,
+  CssTokenKind.IDENT,
+  CssTokenKind.NUMBER,
+  CssTokenKind.OPEN_PAREN,
+  CssTokenKind.OPEN_SQUARE,
+  CssTokenKind.PERCENTAGE,
+  CssTokenKind.STRING,
+  CssTokenKind.WHITESPACE,
+]);
+const ALLOWED_VAR_DELIMS = new Set(['+', '-', '*', '/']);
+
+/**
+ * Checks that an entire property value containing `var()` (e.g.
+ * `1px solid var(--mat-a)`) only uses valid non-breakout tokens, and that
+ * parentheses and brackets are balanced.
+ */
+function isValidVarValue(tokens: readonly CssToken[]): boolean {
+  const expectedClosers: CssTokenKind[] = [];
+  for (const token of tokens) {
+    if (token.tokenKind === CssTokenKind.DELIM) {
+      if (!ALLOWED_VAR_DELIMS.has(token.codePoint)) {
+        return false;
+      }
+      continue;
+    }
+    if (!ALLOWED_VAR_TOKEN_KINDS.has(token.tokenKind)) {
+      return false;
+    }
+    // Check for paren/bracket balance.
+    if (
+      token.tokenKind === CssTokenKind.FUNCTION ||
+      token.tokenKind === CssTokenKind.OPEN_PAREN
+    ) {
+      expectedClosers.push(CssTokenKind.CLOSE_PAREN);
+    } else if (token.tokenKind === CssTokenKind.OPEN_SQUARE) {
+      expectedClosers.push(CssTokenKind.CLOSE_SQUARE);
+    } else if (
+      token.tokenKind === CssTokenKind.CLOSE_PAREN ||
+      token.tokenKind === CssTokenKind.CLOSE_SQUARE
+    ) {
+      if (expectedClosers.pop() !== token.tokenKind) {
+        return false;
+      }
+    }
+  }
+  return expectedClosers.length === 0;
+}
+
+function hasVarFunction(value: string): boolean {
+  return tokenizeCss(value).some(
+    (t) => t.tokenKind === CssTokenKind.FUNCTION && t.lowercaseName === 'var',
+  );
+}
+
+/**
+ * Validates that `var(...)` at `varIndex` references an allowed prefix and
+ * has valid syntax: either `var(--name)` or `var(--name, fallback)`.
+ */
+function isValidVarCall(
+  tokens: readonly CssToken[],
+  varIndex: number,
+  prefixes: readonly string[],
+): boolean {
+  // The tokenizer merges consecutive whitespace into one token, so the name
+  // and the token immediately after it (`)` or `,`) are within 4 tokens.
+  const [nameToken, afterName] = tokens
+    .slice(varIndex + 1, varIndex + 5)
+    .filter((t) => t.tokenKind !== CssTokenKind.WHITESPACE);
+  return (
+    nameToken?.tokenKind === CssTokenKind.IDENT &&
+    prefixes.some((prefix) => nameToken.ident.indexOf(prefix) === 0) &&
+    (afterName?.tokenKind === CssTokenKind.CLOSE_PAREN ||
+      afterName?.tokenKind === CssTokenKind.COMMA)
+  );
+}
+
+/**
+ * Helper encapsulating `var()` validation and shorthand recovery so JSCompiler
+ * can tree-shake the `var()` paths when `allowCssVariablePrefixes()` is unused.
+ */
+export interface CssVariableSupport {
+  /**
+   * Returns true if `tokens` contains no `var()`, or if all `var()` calls and
+   * surrounding tokens are valid.
+   */
+  validateVarTokens(tokens: readonly CssToken[], propertyName: string): boolean;
+  /**
+   * Returns all property names in `style`, including `var()` shorthands that
+   * CSSOM omits from `[...style]`, sorted for stable serialization.
+   */
+  getSortedPropertyNames(style: CSSStyleDeclaration): string[];
+}
+
+/** Creates a `CssVariableSupport` helper for the given allowed prefixes. */
+export function createCssVariableSupport(
+  prefixes: readonly string[],
+): CssVariableSupport {
+  return {
+    validateVarTokens(
+      tokens: readonly CssToken[],
+      propertyName: string,
+    ): boolean {
+      let hasVar = false;
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        if (
+          token.tokenKind === CssTokenKind.FUNCTION &&
+          token.lowercaseName === 'var'
+        ) {
+          hasVar = true;
+          if (propertyName === 'all' || !isValidVarCall(tokens, i, prefixes)) {
+            return false;
+          }
+        }
+      }
+      return !hasVar || isValidVarValue(tokens);
+    },
+    getSortedPropertyNames(style: CSSStyleDeclaration): string[] {
+      const propertyNames = new Set<string>(style);
+      if ([...propertyNames].every((name) => style.getPropertyValue(name))) {
+        return [...propertyNames].sort();
+      }
+      // Shorthands containing var() (e.g. `border: 1px solid var(--mat-...)`)
+      // expand into longhands whose getPropertyValue() is "" (pending
+      // substitution). Instead parse these directly from the text.
+      for (const token of tokenizeCss(style.cssText)) {
+        if (token.tokenKind !== CssTokenKind.IDENT) {
+          continue;
+        }
+        const name = token.ident.toLowerCase();
+        if (
+          !propertyNames.has(name) &&
+          hasVarFunction(style.getPropertyValue(name))
+        ) {
+          propertyNames.add(name);
+        }
+      }
+      return [...propertyNames].sort();
+    },
+  };
+}
+
 /**
  * A function that can be used to discard a property.
  *
@@ -41,6 +190,7 @@ class CssSanitizer {
     private readonly resourceUrlPolicy: UrlPolicy | undefined,
     private readonly allowKeyframes: boolean,
     private readonly propertyDiscarders: PropertyDiscarder[],
+    private readonly cssVariableSupport?: CssVariableSupport,
   ) {
     this.inertDocument = document.implementation.createHTMLDocument();
   }
@@ -119,11 +269,21 @@ class CssSanitizer {
   ): string | null {
     // Values can contain functions, such as url() or rgba(). We maintain
     // an allowlist of functions and we make sure that only those are allowed.
-    // Furthermore, a special logic is needed to handle url() functions.
+    // Furthermore, a special logic is needed to handle url() and var()
+    // functions.
     const tokens = tokenizeCss(value);
+    if (
+      this.cssVariableSupport &&
+      !this.cssVariableSupport.validateVarTokens(tokens, propertyName)
+    ) {
+      return null;
+    }
     for (let i = 0; i < tokens.length; i++) {
       const token = tokens[i];
       if (token.tokenKind !== CssTokenKind.FUNCTION) {
+        continue;
+      }
+      if (this.cssVariableSupport && token.lowercaseName === 'var') {
         continue;
       }
       // The whole value is disregarded if it contains a disallowed function.
@@ -131,6 +291,13 @@ class CssSanitizer {
         return null;
       }
       if (token.lowercaseName === 'url') {
+        // Unnormalized `var()` fallbacks may preserve whitespace after `url(`.
+        if (
+          (tokens[i + 1] as CssToken | undefined)?.tokenKind ===
+          CssTokenKind.WHITESPACE
+        ) {
+          i++;
+        }
         const nextToken = tokens[i + 1] as CssToken | undefined;
         if (nextToken?.tokenKind !== CssTokenKind.STRING) {
           // Browsers always serialize the first argument of url() as a string.
@@ -233,10 +400,15 @@ class CssSanitizer {
   ): string {
     // We sort the property names to ensure a stable serialization. This also
     // makes the output easier to test.
-    const sortedPropertyNames = [...style].sort();
+    const propertyNames = this.cssVariableSupport
+      ? this.cssVariableSupport.getSortedPropertyNames(style)
+      : [...style].sort();
     let sanitizedProperties = '';
-    for (const name of sortedPropertyNames) {
+    for (const name of propertyNames) {
       const value = style.getPropertyValue(name);
+      if (!value) {
+        continue;
+      }
       const isImportant = style.getPropertyPriority(name) === 'important';
       const sanitizedProperty = this.sanitizeProperty(
         name,
@@ -300,6 +472,7 @@ export function sanitizeStyleElement(
   resourceUrlPolicy: UrlPolicy | undefined,
   allowKeyframes: boolean,
   propertyDiscarders: PropertyDiscarder[],
+  cssVariableSupport?: CssVariableSupport,
 ): string {
   return new CssSanitizer(
     propertyAllowlist,
@@ -307,6 +480,7 @@ export function sanitizeStyleElement(
     resourceUrlPolicy,
     allowKeyframes,
     propertyDiscarders,
+    cssVariableSupport,
   ).sanitizeStyleElement(cssText);
 }
 
@@ -322,6 +496,7 @@ export function sanitizeStyleAttribute(
   functionAllowlist: ReadonlySet<string>,
   resourceUrlPolicy: UrlPolicy | undefined,
   propertyDiscarders: PropertyDiscarder[],
+  cssVariableSupport?: CssVariableSupport,
 ): string {
   return new CssSanitizer(
     propertyAllowlist,
@@ -329,5 +504,6 @@ export function sanitizeStyleAttribute(
     resourceUrlPolicy,
     false, // allowKeyframes is not relevant for the style attribute
     propertyDiscarders,
+    cssVariableSupport,
   ).sanitizeStyleAttribute(cssText);
 }

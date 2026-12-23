@@ -763,4 +763,297 @@ describe('CssSanitizerBuilder', () => {
       expect(shadowRoot).toBeInstanceOf(ShadowRoot);
     });
   });
+
+  describe('allowCssVariablePrefixes', () => {
+    it('drops var() by default', () => {
+      const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="color: var(--mat-fg, black)"></div>',
+      );
+
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe('');
+    });
+
+    for (const prefix of ['--', 'mat-', '']) {
+      it(`rejects invalid prefix '${prefix}'`, () => {
+        const builder = new CssSanitizerBuilder();
+
+        expect(() => builder.allowCssVariablePrefixes([prefix])).toThrow();
+      });
+    }
+
+    it('ignores an empty prefix list', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes([])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="color: var(--mat-fg, black)"></div>',
+      );
+
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe('');
+    });
+
+    it('preserves literal "--" prefix and filters by configured prefixes', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .allowCssVariablePrefixes(['--theme-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(`
+        <style>
+          .a {
+            --mat-foo: red;
+            color: var(--mat-fg, black);
+            background-color: var(--secret-bg, red);
+            border-color: var(--MAT-fg, blue);
+          }
+          .b {
+            color: var(--theme-on-surface);
+          }
+          .c {
+            color: var(--mat-a\\.b);
+            background-color: var(\\2d -mat-fg);
+          }
+        </style>
+        <div style="--mat-foo: red; color: var(--mat-fg, black); background-color: var(--other, red)"></div>
+      `);
+
+      const shadowRoot = findShadowRoot(sanitized);
+      const css = shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '.a { color: var(--mat-fg, black); }\n' +
+          '.b { color: var(--theme-on-surface); }\n' +
+          '.c { background-color: var(--mat-fg);color: var(--mat-a\\2e b); }',
+      );
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+        'color: var(--mat-fg, black);',
+      );
+    });
+
+    it('isolates built sanitizers from subsequent allowCssVariablePrefixes calls', () => {
+      const builder = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-']);
+      const sanitizer = builder.build();
+      builder.allowCssVariablePrefixes(['--theme-']);
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="color: var(--mat-fg); background-color: var(--theme-bg)"></div>',
+      );
+
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+        'color: var(--mat-fg);',
+      );
+    });
+
+    it('recovers pending-substitution shorthands using var()', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(`
+        <style>
+          .card {
+            border: 1px solid var(--mat-divider, #dadce0);
+            background: var(--mat-bg, #ffffff) !important;
+          }
+        </style>
+        <div style="border: 1px solid var(--mat-divider, #dadce0)"></div>
+      `);
+
+      const shadowRoot = findShadowRoot(sanitized);
+      const css = shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '.card { background: var(--mat-bg, #ffffff) !important;border: 1px solid var(--mat-divider, #dadce0); }',
+      );
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe(
+        'border: 1px solid var(--mat-divider, #dadce0);',
+      );
+    });
+
+    it('does not duplicate non-var shorthands alongside their longhands', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(`
+        <style>
+          .card {
+            margin: 4px 8px;
+            padding: var(--mat-pad, 8px);
+          }
+        </style>
+      `);
+
+      const css =
+        findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '.card { margin-bottom: 4px;margin-left: 8px;margin-right: 8px;margin-top: 4px;padding: var(--mat-pad, 8px); }',
+      );
+    });
+
+    it('validates fallback arguments recursively and enforces resourceUrlPolicy', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .withResourceUrlPolicy((url) =>
+          url.hostname === 'allowed.test'
+            ? new URL('https://rewritten.test/ok.png')
+            : null,
+        )
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(`
+        <style>
+          .ok {
+            color: var(--mat-a, var(--mat-b, light-dark(black, white)));
+          }
+          .ok-ws {
+            color: var( --mat-a , black );
+          }
+          .ok-url {
+            background-image: var(--mat-bg, url("https://allowed.test/a.png"));
+          }
+          .ok-unquoted-url {
+            background-image: var(--mat-bg, url(https://allowed.test/b.png));
+          }
+          .bad-var {
+            color: var(--mat-a, var(--secret));
+          }
+          .bad-fn {
+            color: var(--mat-a, env(safe-area-inset-top, black));
+          }
+          .bad-url {
+            background-image: var(--mat-bg, url("https://evil.test/x.png"));
+          }
+          .bad-unquoted-url {
+            background-image: var(--mat-bg, url(https://evil.test/y.png));
+          }
+        </style>
+      `);
+
+      const css =
+        findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '.ok { color: var(--mat-a, var(--mat-b, light-dark(black, white))); }\n' +
+          '.ok-ws { color: var( --mat-a , black ); }\n' +
+          '.ok-url { background-image: var(--mat-bg, url("https://rewritten.test/ok.png")); }\n' +
+          '.ok-unquoted-url { background-image: var(--mat-bg, url("https://rewritten.test/ok.png")); }\n' +
+          '.bad-var {  }\n' +
+          '.bad-fn {  }\n' +
+          '.bad-url {  }\n' +
+          '.bad-unquoted-url {  }',
+      );
+    });
+
+    it('rewrites quoted url() with whitespace inside var() fallbacks', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .withResourceUrlPolicy((url) =>
+          url.hostname === 'allowed.test'
+            ? new URL('https://rewritten.test/ok.png')
+            : null,
+        )
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<style>.ok-url-ws { background-image: var(--mat-bg, url( "https://allowed.test/b.png" )); }</style>',
+      );
+
+      const css =
+        findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent ??
+        '';
+      expect([
+        // Chrome and Firefox preserve whitespace after `url(` inside `var()`.
+        '.ok-url-ws { background-image: var(--mat-bg, url( "https://rewritten.test/ok.png" )); }',
+        // Safari strips leading whitespace after `url(`.
+        '.ok-url-ws { background-image: var(--mat-bg, url("https://rewritten.test/ok.png" )); }',
+      ]).toContain(css);
+    });
+
+    it('rejects "all" property with var()', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<div style="all: var(--mat-reset)"></div>',
+      );
+
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe('');
+    });
+
+    it('drops breakout tokens in var()', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+      const payload = 'var(--mat-x) </\\73 tyle><img src=x onerror=alert`1`>';
+
+      const sanitized = sanitizer.sanitizeToFragment(`
+        <style>
+          div {
+            color: ${payload};
+            border-color: var(--mat-a, red </\\73 tyle><img src=x>);
+          }
+        </style>
+        <div style="color: ${payload.replace(/</g, '&lt;')}"></div>
+      `);
+
+      const shadowRoot = findShadowRoot(sanitized);
+      expect(shadowRoot?.querySelector(STYLE_SELECTOR)?.textContent).toBe(
+        'div {  }',
+      );
+      expect(shadowRoot?.querySelector('div')?.getAttribute('style')).toBe('');
+    });
+
+    it('rejects unclosed var() at EOF', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<style>div { z-index: 1; color: var(--mat-a</style>',
+      );
+
+      expect([
+        // Chrome and Safari preserve the unclosed `var(` in CSSOM, so the
+        // sanitizer drops it.
+        'div { z-index: 1; }',
+        // Firefox auto-closes the missing `)` during CSSOM parsing.
+        'div { color: var(--mat-a);z-index: 1; }',
+      ]).toContain(
+        findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent ??
+          '',
+      );
+    });
+
+    it('rejects malformed var() syntax', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const sanitized = sanitizer.sanitizeToFragment(
+        '<style>div { color: var(--mat-a foo); background-color: var(--mat-a, var(--mat-b foo)); }</style>',
+      );
+
+      expect(
+        findShadowRoot(sanitized)?.querySelector(STYLE_SELECTOR)?.textContent,
+      ).toBe('div {  }');
+    });
+  });
 });
