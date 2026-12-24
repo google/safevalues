@@ -1056,4 +1056,133 @@ describe('CssSanitizerBuilder', () => {
       ).toBe('div {  }');
     });
   });
+
+  describe('allowRadioAndCheckboxInputs', () => {
+    function getSanitizedHtml(frag: DocumentFragment): string {
+      const shadowRoot = findShadowRoot(frag);
+      return Array.from(shadowRoot?.children ?? [])
+        .filter((el) => el.id !== 'safevalues-internal-style')
+        .map((el) => el.outerHTML)
+        .join('');
+    }
+
+    it('strips label and input by default', () => {
+      const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+      const frag = sanitizer.sanitizeToFragment(`
+        <label for="tab-1">Tab 1</label>
+        <input type="radio" id="tab-1" />
+      `);
+
+      expect(getSanitizedHtml(frag)).toBe('');
+    });
+
+    it('does not allow label in light-DOM HtmlSanitizerBuilder', () => {
+      const sanitizer = new HtmlSanitizerBuilder().build();
+
+      const sanitized = sanitizer.sanitize('<label for="tab-1">Tab 1</label>');
+
+      expect(sanitized.toString()).toBe('');
+    });
+
+    it('preserves radio and checkbox inputs and drops unsafe attributes/types', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowRadioAndCheckboxInputs()
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(`
+        <label for="t1">
+          <input id="t1" type="RADIO" checked value="a" autofocus autocomplete="off" list="dl" onclick="alert(1)" />
+          Tab
+        </label>
+        <input type="CheckBox" disabled />
+        <!-- U+212A Kelvin sign folds to 'k' under Unicode toLowerCase(), but browsers treat it as type="text". -->
+        <input type="chec\u212Abox" />
+        <input type=" radio " />
+        <input type="password" />
+        <input type="file" />
+        <input type="text" />
+        <input />
+      `);
+
+      expect(getSanitizedHtml(frag)).toBe(
+        `<label for="t1">
+          <input id="t1" type="RADIO" checked="" value="a">
+          Tab
+        </label><input type="CheckBox" disabled="">`,
+      );
+    });
+
+    it('drops list on input even when allowIdReferenceAttributes is enabled', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowIdReferenceAttributes()
+        .allowRadioAndCheckboxInputs()
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<input type="radio" list="dl" aria-controls="panel-1" />',
+      );
+
+      expect(getSanitizedHtml(frag)).toBe(
+        '<input type="radio" aria-controls="panel-1">',
+      );
+    });
+
+    it('drops input elements when onlyAllowAttributes strips "type" in either order', () => {
+      const allowFirst = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowRadioAndCheckboxInputs()
+        .onlyAllowAttributes(new Set(['id']))
+        .build();
+      const restrictFirst = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .onlyAllowAttributes(new Set(['id']))
+        .allowRadioAndCheckboxInputs()
+        .build();
+
+      expect(
+        getSanitizedHtml(
+          allowFirst.sanitizeToFragment('<input id="t1" type="radio" />'),
+        ),
+      ).toBe('');
+      expect(
+        getSanitizedHtml(
+          restrictFirst.sanitizeToFragment('<input id="t1" type="radio" />'),
+        ),
+      ).toBe('');
+    });
+
+    it('keeps input elements when onlyAllowAttributes includes "type"', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowRadioAndCheckboxInputs()
+        .onlyAllowAttributes(new Set(['id', 'type']))
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<input id="t1" type="radio" value="a" />',
+      );
+
+      expect(getSanitizedHtml(frag)).toBe('<input id="t1" type="radio">');
+    });
+
+    it('drops list on input even when allowIdReferenceAttributes is called after onlyAllowAttributes', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowRadioAndCheckboxInputs()
+        .onlyAllowAttributes(new Set(['id', 'type']))
+        .allowIdReferenceAttributes()
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<input id="t1" type="radio" list="dl" aria-controls="panel-1" />',
+      );
+
+      expect(getSanitizedHtml(frag)).toBe(
+        '<input id="t1" type="radio" aria-controls="panel-1">',
+      );
+    });
+  });
 });

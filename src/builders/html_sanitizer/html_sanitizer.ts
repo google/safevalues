@@ -62,6 +62,16 @@ export interface CssSanitizer {
 /** A function that sanitizes a CSS string. */
 export type CssSanitizationFn = (css: string) => string;
 
+/**
+ * A predicate that returns `true` to keep an element or `false` to drop it
+ * during sanitization.
+ */
+export type ElementFilter = (
+  node: Element,
+  nodeName: string,
+  sanitizerTable: SanitizerTable,
+) => boolean;
+
 /** Implementation for `HtmlSanitizer` */
 export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
   private changes: string[] = [];
@@ -73,6 +83,7 @@ export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
     private readonly resourceUrlPolicy?: UrlPolicy | undefined,
     private readonly navigationUrlPolicy?: UrlPolicy | undefined,
     private readonly openShadow?: boolean,
+    private readonly elementFilter?: ElementFilter,
   ) {
     ensureTokenIsValid(token);
   }
@@ -352,12 +363,22 @@ export class HtmlSanitizerImpl implements HtmlSanitizer, CssSanitizer {
       return 2; // NodeFilter.FILTER_REJECT
     }
 
-    if (this.sanitizerTable.isAllowedElement(nodeName)) {
+    if (this.isAllowedElement(node, nodeName)) {
       return 1; // NodeFilter.FILTER_ACCEPT
     }
 
     this.recordChange(`Element: ${nodeName} was dropped`);
     return 2; // NodeFilter.FILTER_REJECT
+  }
+
+  private isAllowedElement(node: Element, nodeName: string): boolean {
+    if (!this.sanitizerTable.isAllowedElement(nodeName)) {
+      return false;
+    }
+    if (this.elementFilter === undefined) {
+      return true;
+    }
+    return this.elementFilter(node, nodeName, this.sanitizerTable);
   }
 
   private recordChange(errorMessage: string) {

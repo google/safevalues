@@ -18,6 +18,7 @@ import {
 } from './css/sanitizer.js';
 import {
   CssSanitizer,
+  ElementFilter,
   HtmlSanitizer,
   HtmlSanitizerImpl,
 } from './html_sanitizer.js';
@@ -140,7 +141,10 @@ export abstract class BaseSanitizerBuilder<
         attribute,
         attributePolicy,
       ] of originalElementPolicy.entries()) {
-        if (attributeSet.has(attribute)) {
+        if (
+          attributeSet.has(attribute) ||
+          attributePolicy.policyAction === AttributePolicyAction.DROP
+        ) {
           newElementPolicy.set(attribute, attributePolicy);
         }
       }
@@ -430,6 +434,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private openShadow = false;
   private cssVariablePrefixes?: Set<string>;
   private cssVariableSupport?: CssVariableSupport;
+  private allowedInputFilter?: ElementFilter;
   allowAnimations(): this {
     this.animationsAllowed = true;
     return this;
@@ -472,6 +477,57 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
     this.cssVariableSupport = createCssVariableSupport([
       ...this.cssVariablePrefixes,
     ]);
+    return this;
+  }
+  /**
+   * Allows `<input>` elements restricted to `radio` and `checkbox` types (along
+   * with `<label for>`) for CSS-driven toggles, dropping globally allowed
+   * attributes that are unsafe or unnecessary on `<input>` (`autofocus`,
+   * `autocomplete`, and `list`).
+   *
+   * If combined with `onlyAllowElements()`, call `onlyAllowElements()` first
+   * (or include `'input'` and `'label'`), otherwise they will be overwritten.
+   * Calling `onlyAllowAttributes()` without `'type'` also drops `<input>`.
+   */
+  allowRadioAndCheckboxInputs(): this {
+    const elementPolicies = new Map<string, ElementPolicy>(
+      this.sanitizerTable.elementPolicies,
+    );
+    const inputPolicy = new Map<string, AttributePolicy>();
+    for (const attr of ['autofocus', 'autocomplete', 'list']) {
+      inputPolicy.set(attr, {
+        policyAction: AttributePolicyAction.DROP,
+      });
+    }
+    elementPolicies.set('INPUT', inputPolicy);
+    elementPolicies.set(
+      'LABEL',
+      new Map<string, AttributePolicy>([
+        ['for', {policyAction: AttributePolicyAction.KEEP}],
+      ]),
+    );
+    const asciiRadioOrCheckbox = /^(?:radio|checkbox)$/i;
+    this.allowedInputFilter = (node, nodeName, sanitizerTable) => {
+      if (nodeName !== 'INPUT') {
+        return true;
+      }
+      // Drop `<input>` if `type` itself would be stripped (e.g. via
+      // `onlyAllowAttributes(new Set(['id']))`), because an `<input>` without
+      // `type` defaults to `type="text"`.
+      const typePolicy = sanitizerTable.getAttributePolicy('type', nodeName);
+      const typeKept =
+        typePolicy.policyAction === AttributePolicyAction.KEEP ||
+        typePolicy.policyAction === AttributePolicyAction.KEEP_AND_NORMALIZE;
+      const inputType = node.getAttribute('type') ?? '';
+      return typeKept && asciiRadioOrCheckbox.test(inputType);
+    };
+    this.sanitizerTable = new SanitizerTable(
+      this.sanitizerTable.allowedElements,
+      elementPolicies,
+      this.sanitizerTable.allowedGlobalAttributes,
+      this.sanitizerTable.globalAttributePolicies,
+      this.sanitizerTable.globallyAllowedAttributePrefixes,
+    );
     return this;
   }
   /**
@@ -531,6 +587,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       this.resourceUrlPolicy,
       this.navigationUrlPolicy,
       this.openShadow,
+      this.allowedInputFilter,
     );
   }
   private extendSanitizerTableForCss() {
