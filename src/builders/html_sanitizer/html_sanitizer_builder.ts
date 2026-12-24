@@ -11,7 +11,9 @@ import {
 } from './css/allowlists.js';
 import {
   createCssVariableSupport,
+  createMediaRuleSanitizer,
   CssVariableSupport,
+  MediaRuleSanitizer,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -434,6 +436,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   private openShadow = false;
   private cssVariablePrefixes?: Set<string>;
   private cssVariableSupport?: CssVariableSupport;
+  private mediaRuleSanitizer?: MediaRuleSanitizer;
   private allowedInputFilter?: ElementFilter;
   allowAnimations(): this {
     this.animationsAllowed = true;
@@ -441,6 +444,21 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
   }
   allowTransitions(): this {
     this.transitionsAllowed = true;
+    return this;
+  }
+  /**
+   * Allows `@media` rules in `<style>` elements, sanitizing their direct inner
+   * style rules normally. Nested `@media` and other at-rules inside `@media`
+   * (e.g. `@keyframes`) are dropped. Range syntax using `<` or `>` (e.g.
+   * `(width <= 600px)`) is also dropped to prevent `</style>` breakout; use
+   * `min-*` / `max-*` features instead.
+   *
+   * WARNING: `@media` queries allow print styling (`@media print`) and can be
+   * used for passive device/preference fingerprinting via conditional external
+   * URL loading.
+   */
+  allowMediaQueries(): this {
+    this.mediaRuleSanitizer = createMediaRuleSanitizer();
     return this;
   }
   /**
@@ -560,6 +578,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
       propertyDiscarders.push((property) => /^transition(-|$)/.test(property));
     }
     const cssVariableSupport = this.cssVariableSupport;
+    const mediaRuleSanitizer = this.mediaRuleSanitizer;
     const styleElementSanitizer = (cssText: string) =>
       sanitizeStyleElement(
         cssText,
@@ -569,6 +588,7 @@ export class CssSanitizerBuilder extends BaseSanitizerBuilder<CssSanitizer> {
         this.animationsAllowed,
         propertyDiscarders,
         cssVariableSupport,
+        mediaRuleSanitizer,
       );
     const styleAttributeSanitizer = (cssText: string) =>
       sanitizeStyleAttribute(

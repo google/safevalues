@@ -9,6 +9,7 @@ import {
   UrlPolicyHintsType,
 } from '../../../../src/builders/html_sanitizer/css/../url_policy';
 import {
+  createMediaRuleSanitizer,
   PropertyDiscarder,
   sanitizeStyleAttribute,
   sanitizeStyleElement,
@@ -108,6 +109,10 @@ describe('sanitizeStyleElement', () => {
       input: 'body { background-image: url("https://www.google.com") }',
       expected: ['body { background-image: url("https://www.google.com/"); }'],
     },
+    {
+      input: '@media (prefers-color-scheme: dark) { body { color: white; } }',
+      expected: [''],
+    },
   ];
   for (const testCase of TEST_CASES) {
     it(`sanitizes ${JSON.stringify(testCase.input)} correctly`, () => {
@@ -122,6 +127,72 @@ describe('sanitizeStyleElement', () => {
       expect(testCase.expected).toContain(sanitized);
     });
   }
+
+  it('allows @media rules and sanitizes inner rules when mediaRuleSanitizer is provided', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media (prefers-color-scheme: dark) { body { color: rgb(255, 255, 255); } :host { color: red; } }
+        @media screen and (max-width: 900px) { .kpi-row { color: red; } }
+        @media (orientation: landscape) and (prefers-reduced-motion: reduce) { div { color: blue; } }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      undefined,
+      createMediaRuleSanitizer(),
+    );
+    expect(sanitized).toBe(
+      '@media (prefers-color-scheme: dark) {\nbody { color: rgb(255, 255, 255); }\n}\n' +
+        '@media screen and (max-width: 900px) {\n.kpi-row { color: red; }\n}\n' +
+        '@media (orientation: landscape) and (prefers-reduced-motion: reduce) {\ndiv { color: blue; }\n}',
+    );
+  });
+
+  it('drops @media rules with disallowed tokens when mediaRuleSanitizer is provided', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media (foo: </\\73 tyle><img src=x onerror=alert(1)>) {
+          div { color: blue; }
+        }
+        @media (width <= 600px) {
+          div { color: red; }
+        }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      undefined,
+      createMediaRuleSanitizer(),
+    );
+    expect(sanitized).toBe('');
+  });
+
+  it('drops nested @media rules when mediaRuleSanitizer is provided', () => {
+    const sanitized = sanitizeStyleElement(
+      `
+        @media (max-width: 900px) {
+          div { color: blue; }
+          @media (prefers-color-scheme: dark) {
+            div { color: white; }
+          }
+        }
+      `,
+      PROPERTY_ALLOWLIST,
+      FUNCTION_ALLOWLIST,
+      IDENTITY_RESOURCE_POLICY,
+      false,
+      [],
+      undefined,
+      createMediaRuleSanitizer(),
+    );
+    expect(sanitized).toBe(
+      '@media (max-width: 900px) {\ndiv { color: blue; }\n}',
+    );
+  });
 
   describe('without a custom resource url policy', () => {
     it('allows all URLs', () => {

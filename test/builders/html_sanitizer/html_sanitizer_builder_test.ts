@@ -1185,4 +1185,112 @@ describe('CssSanitizerBuilder', () => {
       );
     });
   });
+
+  describe('allowMediaQueries', () => {
+    it('drops @media rules by default', () => {
+      const sanitizer = new CssSanitizerBuilder().withOpenShadow().build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (max-width: 600px) { div { color: white; } }</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe('');
+    });
+
+    it('allows @media rules after allowMediaQueries is called', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowMediaQueries()
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (max-width: 600px) { div { color: white; } }</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe('@media (max-width: 600px) {\ndiv { color: white; }\n}');
+    });
+
+    it('drops nested @media rules', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowMediaQueries()
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (max-width: 600px) { div { color: white; } @media (prefers-color-scheme: dark) { div { color: black; } } }</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe('@media (max-width: 600px) {\ndiv { color: white; }\n}');
+    });
+
+    it('enforces resourceUrlPolicy inside @media rules', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowMediaQueries()
+        .withResourceUrlPolicy((url) =>
+          url.origin === 'https://allowed.example' ? url : null,
+        )
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (prefers-color-scheme: dark) { ' +
+          '.ok { background-image: url("https://allowed.example/bg.png"); } ' +
+          '.bad { background-image: url("https://evil.example/track.png"); } ' +
+          '}</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '@media (prefers-color-scheme: dark) {\n' +
+          '.ok { background-image: url("https://allowed.example/bg.png"); }\n' +
+          '.bad {  }\n' +
+          '}',
+      );
+    });
+
+    it('works together with allowCssVariablePrefixes', () => {
+      const sanitizer = new CssSanitizerBuilder()
+        .withOpenShadow()
+        .allowMediaQueries()
+        .allowCssVariablePrefixes(['--mat-'])
+        .build();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (prefers-color-scheme: dark) { ' +
+          '.ok { color: var(--mat-primary); } ' +
+          '.bad { color: var(--other-secret); } ' +
+          '}</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe(
+        '@media (prefers-color-scheme: dark) {\n' +
+          '.ok { color: var(--mat-primary); }\n' +
+          '.bad {  }\n' +
+          '}',
+      );
+    });
+
+    it('does not affect an already-built sanitizer when called after build', () => {
+      const builder = new CssSanitizerBuilder().withOpenShadow();
+      const sanitizer = builder.build();
+      builder.allowMediaQueries();
+
+      const frag = sanitizer.sanitizeToFragment(
+        '<style>@media (max-width: 600px) { div { color: white; } }</style>',
+      );
+
+      const css =
+        findShadowRoot(frag)?.querySelector(STYLE_SELECTOR)?.textContent;
+      expect(css).toBe('');
+    });
+  });
 });

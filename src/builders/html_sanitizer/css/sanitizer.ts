@@ -173,6 +173,79 @@ export function createCssVariableSupport(
   };
 }
 
+const ALLOWED_MEDIA_TOKEN_KINDS = new Set<CssTokenKind>([
+  CssTokenKind.CLOSE_PAREN,
+  CssTokenKind.COLON,
+  CssTokenKind.COMMA,
+  CssTokenKind.DIMENSION,
+  CssTokenKind.EOF,
+  CssTokenKind.IDENT,
+  CssTokenKind.NUMBER,
+  CssTokenKind.OPEN_PAREN,
+  CssTokenKind.PERCENTAGE,
+  CssTokenKind.WHITESPACE,
+]);
+const ALLOWED_MEDIA_DELIMS = new Set(['/', '=']);
+
+/**
+ * Checks that a `@media` condition only uses safe non-breakout tokens and has
+ * balanced parentheses.
+ */
+function isValidMediaCondition(tokens: readonly CssToken[]): boolean {
+  let parenDepth = 0;
+  for (const token of tokens) {
+    if (token.tokenKind === CssTokenKind.DELIM) {
+      if (!ALLOWED_MEDIA_DELIMS.has(token.codePoint)) {
+        return false;
+      }
+      continue;
+    }
+    if (!ALLOWED_MEDIA_TOKEN_KINDS.has(token.tokenKind)) {
+      return false;
+    }
+    if (token.tokenKind === CssTokenKind.OPEN_PAREN) {
+      parenDepth++;
+    } else if (token.tokenKind === CssTokenKind.CLOSE_PAREN) {
+      parenDepth--;
+      if (parenDepth < 0) {
+        return false;
+      }
+    }
+  }
+  return parenDepth === 0;
+}
+
+/**
+ * Helper encapsulating `@media` rule sanitization so JSCompiler can tree-shake
+ * the `@media` path when `allowMediaQueries()` is unused.
+ */
+export type MediaRuleSanitizer = (
+  mediaRule: CSSMediaRule,
+  sanitizeStyleRule: (rule: CSSStyleRule) => string | null,
+) => string | null;
+
+/**
+ * Creates a `MediaRuleSanitizer` for `CssSanitizerBuilder.allowMediaQueries()`.
+ */
+export function createMediaRuleSanitizer(): MediaRuleSanitizer {
+  return (mediaRule, sanitizeStyleRule) => {
+    const tokens = tokenizeCss(mediaRule.conditionText.trim());
+    if (!isValidMediaCondition(tokens)) {
+      return null;
+    }
+    const innerRules: string[] = [];
+    for (const rule of mediaRule.cssRules) {
+      if (rule instanceof CSSStyleRule) {
+        const sanitizedRule = sanitizeStyleRule(rule);
+        if (sanitizedRule) {
+          innerRules.push(sanitizedRule);
+        }
+      }
+    }
+    return `@media ${serializeTokens(tokens)} {\n${innerRules.join('\n')}\n}`;
+  };
+}
+
 /**
  * A function that can be used to discard a property.
  *
@@ -191,6 +264,7 @@ class CssSanitizer {
     private readonly allowKeyframes: boolean,
     private readonly propertyDiscarders: PropertyDiscarder[],
     private readonly cssVariableSupport?: CssVariableSupport,
+    private readonly mediaRuleSanitizer?: MediaRuleSanitizer,
   ) {
     this.inertDocument = document.implementation.createHTMLDocument();
   }
@@ -447,6 +521,13 @@ class CssSanitizer {
         if (sanitizedRule) {
           output.push(sanitizedRule);
         }
+      } else if (this.mediaRuleSanitizer && rule instanceof CSSMediaRule) {
+        const sanitizedRule = this.mediaRuleSanitizer(rule, (innerRule) =>
+          this.sanitizeStyleRule(innerRule),
+        );
+        if (sanitizedRule) {
+          output.push(sanitizedRule);
+        }
       }
     }
 
@@ -473,6 +554,7 @@ export function sanitizeStyleElement(
   allowKeyframes: boolean,
   propertyDiscarders: PropertyDiscarder[],
   cssVariableSupport?: CssVariableSupport,
+  mediaRuleSanitizer?: MediaRuleSanitizer,
 ): string {
   return new CssSanitizer(
     propertyAllowlist,
@@ -481,6 +563,7 @@ export function sanitizeStyleElement(
     allowKeyframes,
     propertyDiscarders,
     cssVariableSupport,
+    mediaRuleSanitizer,
   ).sanitizeStyleElement(cssText);
 }
 
