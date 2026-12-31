@@ -34,6 +34,11 @@ export {setScriptSrc, setScriptTextContent} from './elements/script.js';
 export {setStyleTextContent} from './elements/style.js';
 export {setSvgAttribute} from './elements/svg.js';
 export {setSvgUseHref} from './elements/svg_use.js';
+export {
+  cssStyleSheetInsertRule,
+  cssStyleSheetReplace,
+  cssStyleSheetReplaceSync,
+} from './globals/css_style_sheet.js';
 export {documentExecCommand, documentWrite} from './globals/document.js';
 export {
   domParserParseFromString,
